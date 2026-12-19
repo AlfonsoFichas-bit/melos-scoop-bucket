@@ -9,7 +9,6 @@
       "hash": "sha256:747ba672f2c0c28e575dc9f20ed63f5875de8e5b4fda52a22bd46309b8176852"
     }
   },
-  "extract_dir": "melos",
   "bin": "melos.exe",
   "shortcuts": [
     [
