@@ -1,0 +1,99 @@
+name: Autoupdate melos Scoop manifest
+
+on:
+  schedule:
+    # Revisa una vez al día si hay una nueva versión de Melos
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout bucket
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Get latest release from melos repo
+        id: release
+        run: |
+          $response = Invoke-RestMethod -Uri "https://api.github.com/repos/AlfonsoFichas-bit/melos/releases/latest" -Headers @{Accept = "application/vnd.github+json"}
+          $version = $response.tag_name.TrimStart("v")
+          $asset = $response.assets | Where-Object { $_.name -eq "melos_windows_amd64.zip" }
+          $url = $asset.browser_download_url
+          Write-Output "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Output "url=$url" >> $env:GITHUB_OUTPUT
+
+      - name: Compare with current manifest version
+        id: compare
+        run: |
+          $manifest = Get-Content -Path "bucket/melos.json" | ConvertFrom-Json
+          $current = $manifest.version
+          $new = "${{ steps.release.outputs.version }}"
+          if ($current -eq $new) {
+            Write-Output "Ya está actualizado ($current). Nada que hacer."
+            Write-Output "update=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          Write-Output "Nueva versión disponible: $new (actual: $current)"
+          Write-Output "update=true" >> $env:GITHUB_OUTPUT
+
+      - name: Download zip and compute SHA256
+        if: steps.compare.outputs.update == 'true'
+        id: hash
+        run: |
+          $url = "${{ steps.release.outputs.url }}"
+          $version = "${{ steps.release.outputs.version }}"
+          $zipPath = "$env:RUNNER_TEMP/melos_windows_amd64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zipPath
+          $sha = Get-FileHash -Path $zipPath -Algorithm SHA256
+          $hash = $sha.Hash.ToLower()
+          Write-Output "sha256=$hash" >> $env:GITHUB_OUTPUT
+          # Guardar el hash también como archivo .sha256 para el autoupdate de Scoop
+          Set-Content -Path "$env:RUNNER_TEMP/melos_windows_amd64.zip.sha256" -Value "$hash  melos_windows_amd64.zip" -Encoding UTF8
+
+      - name: Update melos.json manifest
+        if: steps.compare.outputs.update == 'true'
+        run: |
+          $version = "${{ steps.release.outputs.version }}"
+          $hash = "${{ steps.hash.outputs.sha256 }}"
+          $url = "https://github.com/AlfonsoFichas-bit/melos/releases/download/v$version/melos_windows_amd64.zip"
+          $manifest = @{
+            version = $version
+            description = "Melos - Reproductor de música simple para escritorio"
+            homepage = "https://github.com/AlfonsoFichas-bit/melos"
+            license = "MIT"
+            architecture = @{
+              "64bit" = @{
+                url = $url
+                hash = "sha256:$hash"
+              }
+            }
+            extract_dir = "melos"
+            bin = "melos.exe"
+            shortcuts = @(
+              @("melos.exe", "Melos")
+            )
+            autoupdate = @{
+              architecture = @{
+                "64bit" = @{
+                  url = "https://github.com/AlfonsoFichas-bit/melos/releases/download/v$version/melos_windows_amd64.zip"
+                }
+              }
+              hash = @{
+                url = "https://github.com/AlfonsoFichas-bit/melos/releases/download/v$version/melos_windows_amd64.zip.sha256"
+              }
+            }
+          } | ConvertTo-Json -Depth 10
+          $manifest | Set-Content -Path "bucket/melos.json" -Encoding UTF8
+
+      - name: Commit and push changes
+        if: steps.compare.outputs.update == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bucket/melos.json
+          git commit -m "chore: update melos to ${{ steps.release.outputs.version }}"
+          git push
